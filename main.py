@@ -1,122 +1,134 @@
 import asyncio
 import os
-from aiogram import Bot, Dispatcher, types, F
-from aiogram.filters import Command, StateFilter
+
+from aiogram import Bot, Dispatcher, F
+from aiogram.enums import ParseMode
+from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import Message, CallbackQuery, FSInputFile
-from aiogram.utils.keyboard import InlineKeyboardBuilder
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import (
+    CallbackQuery,
+    FSInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 from PIL import Image, ImageDraw, ImageFont
 
-# ========== КОНФИГ ==========
 BOT_TOKEN = "8274744803:AAGErvM-c0cPChmf6onJ8Ve1_zyN_5cRQjQ"
 
-# Путь к шаблону
 TEMPLATE_PATH = "brakhellokitty.png"
+OUTPUT_PATH = "output.jpg"
 
-# Координаты для вставки имени (подберите под свой шаблон)
-TEXT_X = 300  # по горизонтали (пиксели)
-TEXT_Y = 400  # по вертикали
+TEXT_X = 300
+TEXT_Y = 400
 FONT_SIZE = 60
-FONT_COLOR = (0, 0, 0)  # чёрный, можно (255,255,255) для белого
-# =============================
-
-bot = Bot(token=BOT_TOKEN)
-dp = Dispatcher()
+TEXT_COLOR = "black"
 
 
-# ---------- FSM (состояния) ----------
-class MarriageForm(StatesGroup):
-    waiting_for_spouse_name = State()
+class MarriageState(StatesGroup):
+    waiting_for_name = State()
 
 
-# ---------- ХЕЛПЕР: наложение текста ----------
-def add_text_to_image(image_path, text, x, y, font_size=60, color=(0, 0, 0)):
-    """Открывает изображение, рисует текст в координатах (x,y) и сохраняет как output.jpg"""
-    img = Image.open(image_path)
-    draw = ImageDraw.Draw(img)
+def create_image(template_path: str, output_path: str, text: str, x: int, y: int) -> None:
+    image = Image.open(template_path).convert("RGB")
+    draw = ImageDraw.Draw(image)
 
-    # Попробуем загрузить шрифт (если нет, используем дефолтный)
     try:
-        font = ImageFont.truetype("arial.ttf", font_size)
-    except:
+        font = ImageFont.truetype("arial.ttf", FONT_SIZE)
+    except Exception:
         font = ImageFont.load_default()
 
-    draw.text((x, y), text, fill=color, font=font)
-
-    output_path = "output.jpg"
-    img.save(output_path)
-    return output_path
+    draw.text((x, y), text, fill=TEXT_COLOR, font=font)
+    image.save(output_path, "JPEG")
 
 
-# ---------- МЕНЮ (старт) ----------
-@dp.message(Command("start"))
-async def cmd_start(message: Message):
-    builder = InlineKeyboardBuilder()
-    builder.button(text="💍 Заключить брак", callback_data="marry")
-    builder.button(text="📜 Мои браки (скоро)", callback_data="my_marriages")
-    builder.adjust(1)
+bot = Bot(BOT_TOKEN, default_parse_mode=ParseMode.HTML)
+dp = Dispatcher(storage=MemoryStorage())
+
+
+@dp.message(CommandStart())
+async def start_command(message: Message, state: FSMContext):
+    await state.clear()
+
+    keyboard = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="💍 Заключить брак",
+                    callback_data="marry",
+                )
+            ]
+        ]
+    )
+
     await message.answer(
-        "👰 Добро пожаловать в свадебный бот!\n"
-        "Выберите действие:",
-        reply_markup=builder.as_markup()
+        "Добро пожаловать!",
+        reply_markup=keyboard,
     )
 
 
-# ---------- ОБРАБОТКА КНОПКИ "Заключить брак" ----------
 @dp.callback_query(F.data == "marry")
-async def cmd_marry(callback: CallbackQuery, state: FSMContext):
-    # Отправляем фото с подписью
-    photo = FSInputFile(TEMPLATE_PATH)
-    await callback.message.answer_photo(
-        photo,
-        caption="📄 *Заявление на регистрацию брака*\n\nНапишите имя супруга:",
-        parse_mode="Markdown"
-    )
-    # Переходим в состояние ожидания имени
-    await state.set_state(MarriageForm.waiting_for_spouse_name)
-    await callback.answer()  # убираем "часики" на кнопке
-
-
-# ---------- ПОЛУЧЕНИЕ ИМЕНИ ----------
-@dp.message(StateFilter(MarriageForm.waiting_for_spouse_name))
-async def get_spouse_name(message: Message, state: FSMContext):
-    name = message.text.strip()
-    if not name:
-        await message.answer("Пожалуйста, введите имя (не пустое).")
+async def marry_callback(callback: CallbackQuery, state: FSMContext):
+    if not os.path.exists(TEMPLATE_PATH):
+        await callback.answer()
+        await callback.message.answer("Файл шаблона не найден.")
         return
 
-    # Генерируем изображение с именем
+    await state.set_state(MarriageState.waiting_for_name)
+
+    await callback.message.answer_photo(
+        FSInputFile(TEMPLATE_PATH),
+        caption="Заявление на регистрацию брака.\n\nНапишите имя супруга:",
+    )
+
+    await callback.answer()
+
+
+@dp.message(MarriageState.waiting_for_name)
+async def process_name(message: Message, state: FSMContext):
+    spouse_name = (message.text or "").strip()
+
+    if not spouse_name:
+        await message.answer("Имя не может быть пустым. Введите имя снова.")
+        return
+
     try:
-        output_img = add_text_to_image(
+        create_image(
             TEMPLATE_PATH,
-            name,
+            OUTPUT_PATH,
+            spouse_name,
             TEXT_X,
             TEXT_Y,
-            FONT_SIZE,
-            FONT_COLOR
         )
-        # Отправляем готовое фото
-        with open(output_img, "rb") as f:
-            await message.answer_photo(
-                f,
-                caption=f"🎉 Поздравляем! Вы заключили брак с *{name}*! 💕",
-                parse_mode="Markdown"
-            )
-        # Удаляем временный файл (опционально)
-        os.remove(output_img)
-    except Exception as e:
-        await message.answer("❌ Произошла ошибка при создании фото. Попробуйте позже.")
-        print(e)
+    except FileNotFoundError:
+        await message.answer("Не удалось открыть шаблон изображения.")
+        await state.clear()
+        return
+    except Exception as error:
+        await message.answer(f"Ошибка при обработке изображения:\n{error}")
+        await state.clear()
+        return
 
-    # Выходим из состояния
+    try:
+        await message.answer_photo(
+            FSInputFile(OUTPUT_PATH),
+            caption="🎉 Поздравляем! Ваше свидетельство готово.",
+        )
+    finally:
+        if os.path.exists(OUTPUT_PATH):
+            try:
+                os.remove(OUTPUT_PATH)
+            except Exception:
+                pass
+
     await state.clear()
 
 
-# ---------- ЗАПУСК ----------
 async def main():
     await dp.start_polling(bot)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(main())    
